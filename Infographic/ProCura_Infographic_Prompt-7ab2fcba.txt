@@ -1,0 +1,15 @@
+Create a clean, flat infographic poster, 16:10 landscape (1600x1000), for a student software project called "ProCura", a health risk screening and tracking web platform.
+
+Style: modern, flat vector, white and light blue background, deep navy header bar (#0f3d5e), accent blue (#2b8cbe). Sans-serif font. Rounded cards, thin lines, plenty of white space. No photos, no people, no logos of other brands. All text must be spelled exactly as written below and fully legible.
+
+Header: "ProCura" large, subtitle "Health risk screening and tracking platform". Right side: "DEPI Graduation Project | React Front-End Track".
+
+Section 1, "How it works": five cards in a row joined by arrows: "1. Sign up / Log in (JWT session)", "2. Enter health data (Patient Info form)", "3. Risk is calculated (Rules + ML models)", "4. Saved to MongoDB (History per user)", "Dashboard (scores, trends)" in a dark card.
+
+Section 2, "Architecture": four boxes connected left to right: "React front end (Vite, EN / AR RTL)", "Express API (Node.js, zod validation)", "MongoDB (users, patient data, scores)", "FastAPI ML service (Python models)".
+
+Section 3, "Risk areas": five colored pills: Cardiovascular (red), COPD (orange), Diabetes (purple), Liver (green), General health rules (blue).
+
+Section 4, "Features", three columns of bullets: English and Arabic with RTL layout; Dark and light themes; Metric and imperial units | Profile and edit profile; Risk categories: low, moderate, high; Trend charts of saved results | JWT login, bcrypt passwords; Helmet and rate limiting; Input validation with zod.
+
+Footer bar in navy: "A screening estimate to support awareness. It is not a medical diagnosis."
