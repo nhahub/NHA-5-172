@@ -1,7 +1,7 @@
 "use strict";
 // All text from the server (OCR output) is inserted with textContent only, never innerHTML.
 const $ = (id) => document.getElementById(id);
-const state = { rows: [], modelLoaded: false, lastPrediction: null };
+const state = { rows: [], modelLoaded: false };
 
 function el(tag, props = {}, ...kids) {
   const node = document.createElement(tag);
@@ -21,12 +21,8 @@ function parseValue(text) {
   return NUM.test(t) ? Number(t) : text.trim();
 }
 
-async function api(path, options = {}) {
-  const headers = new Headers(options.headers || {});
-  const keyEl = $("api-key");
-  const apiKey = (keyEl ? keyEl.value.trim() : "") || sessionStorage.getItem("lab_ocr_api_key") || "";
-  if (apiKey && !headers.has("X-API-Key")) headers.set("X-API-Key", apiKey);
-  const res = await fetch(path, { ...options, headers });
+async function api(path, options) {
+  const res = await fetch(path, options);
   if (!res.ok) {
     let msg = "Something went wrong.";
     try { msg = (await res.json()).detail || msg; } catch (_) {}
@@ -95,7 +91,6 @@ async function download(fmt) {
 }
 
 function renderPrediction(p) {
-  state.lastPrediction = p;
   const body = $("pred-body");
   body.replaceChildren();
   if (p.status !== "ok") {
@@ -105,7 +100,7 @@ function renderPrediction(p) {
   } else {
     const h = el("p", { class: "big" }); h.textContent = p.prediction;
     body.append(h);
-    if (p.probabilities) {
+    if (p.probabilities && Object.keys(p.probabilities).length > 0) {
       for (const [label, prob] of Object.entries(p.probabilities).sort((a, b) => b[1] - a[1])) {
         const bar = el("div", { class: "bar" }, el("span"));
         bar.firstChild.style.width = `${Math.round(prob * 100)}%`;
@@ -113,9 +108,10 @@ function renderPrediction(p) {
         const pct = el("span"); pct.textContent = `${(prob * 100).toFixed(1)}%`;
         body.append(el("div", { class: "prob" }, l, bar, pct));
       }
-    } else if (p.risk_percent) {
-      const rp = el("p", {}); rp.textContent = `Calibrated diabetes risk: ${p.risk_percent}`;
-      body.append(rp);
+    } else {
+      const note = el("p", { class: "hint" });
+      note.textContent = "Only a qualitative level is available; no probability distribution was returned.";
+      body.append(note);
     }
   }
   if (p.warnings.length) {
@@ -125,42 +121,14 @@ function renderPrediction(p) {
   }
   const d = el("p", { class: "hint" }); d.textContent = p.disclaimer;
   body.append(d);
-  $("advice-body").replaceChildren();
-  $("advice-section").hidden = p.status !== "ok";
   $("prediction").hidden = false;
-}
-
-function renderAdvice(a) {
-  const body = $("advice-body");
-  body.replaceChildren();
-  const src = el("p", { class: "hint" });
-  src.textContent = a.source === "ai" ? `AI advice (${a.provider || "external"})` : "Local rule-based advice (no external LLM used)";
-  body.append(src);
-  if (a.summary) { const s = el("p", {}); s.textContent = a.summary; body.append(s); }
-  if (Array.isArray(a.lifestyle_tips) && a.lifestyle_tips.length) {
-    const ul = el("ul", {});
-    a.lifestyle_tips.forEach((t) => { const li = el("li"); li.textContent = t; ul.append(li); });
-    body.append(ul);
-  }
-  if (Array.isArray(a.next_steps) && a.next_steps.length) {
-    const ul = el("ul", {});
-    a.next_steps.forEach((t) => { const li = el("li"); li.textContent = t; ul.append(li); });
-    body.append(ul);
-  }
-  if (a.disclaimer) { const d = el("p", { class: "hint" }); d.textContent = a.disclaimer; body.append(d); }
 }
 
 async function init() {
   try {
-    const keyInput = $("api-key");
-    if (keyInput) {
-      keyInput.value = sessionStorage.getItem("lab_ocr_api_key") || "";
-      keyInput.addEventListener("input", () => sessionStorage.setItem("lab_ocr_api_key", keyInput.value.trim()));
-    }
     const h = await (await api("/api/health")).json();
     state.modelLoaded = h.model_loaded;
     $("demo-banner").hidden = !h.demo;
-    if (h.auth_enabled) $("auth-bar").hidden = false;
     const mb = $("model-banner");
     if (!h.model_loaded) {
       mb.hidden = false;
@@ -216,19 +184,6 @@ $("predict").addEventListener("click", async () => {
   setStatus("Running the model...");
   try {
     renderPrediction(await (await postJson("/api/predict", payload())).json());
-    setStatus("");
-  } catch (e) { setStatus(e.message, true); }
-});
-$("get-advice").addEventListener("click", async () => {
-  if (!state.lastPrediction) return;
-  setStatus("Generating advice...");
-  try {
-    const adv = await (await postJson("/api/advice", {
-      prediction: state.lastPrediction,
-      language: "en",
-      llm_consent: $("llm-consent").checked,
-    })).json();
-    renderAdvice(adv);
     setStatus("");
   } catch (e) { setStatus(e.message, true); }
 });

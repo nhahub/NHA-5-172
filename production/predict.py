@@ -30,7 +30,11 @@ import sklearn
 
 from production.common import MODEL_PATH, apply_calibrator, engineer_features
 
-DISCLAIMER = "Screening aid only - not a diagnosis."
+DISCLAIMER = (
+    "Screening aid only - not a diagnosis. The model predicts self-reported diagnosed diabetes; "
+    "BRFSS prediabetes responses were grouped with no reported diabetes, so a low score does not "
+    "rule out prediabetes."
+)
 MIN_FACTOR_IMPACT = 0.10   # log-odds; smaller contributions are noise, not worth showing as "risk factors"
 RECOMMENDATIONS = {
     "Low": "Risk is below the screening threshold. Maintain a healthy lifestyle and keep up routine check-ups.",
@@ -130,10 +134,6 @@ def predict_risk(patient_data, model_path: str | Path = MODEL_PATH):
             "top_risk_factors": factors,
             "missing_features": missing_i,
             "partial_input": bool(missing_i),
-            "target_definition": (
-                "Survey model estimates diagnosed diabetes (BRFSS class 2); "
-                "prediabetes (class 1) was grouped as negative in training and is assessed separately by glycemic lab rules."
-            ),
             "disclaimer": DISCLAIMER + (" Partial input: survey fields missing, see missing_features."
                                         if missing_i else ""),
         })

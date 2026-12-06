@@ -2,23 +2,26 @@
 
     from production.advisor import predict_with_advice, generate_advice
 
-    result = predict_with_advice(patient_dict, language="ar")   # predict_risk() output + result["advice"]
+    result = predict_with_advice(
+        patient_dict, language="ar", consent_given=True
+    )   # only after the user explicitly consents
     # or, if you already have the prediction:
-    advice = generate_advice(prediction, patient_dict, language="en")
+    advice = generate_advice(
+        prediction, patient_dict, language="en", consent_given=True
+    )
 
 How it works
-    1. The API key is read from the environment (or a local `.env` file that is git-ignored),
-       auto-detecting Anthropic, Google Gemini or OpenAI, or honouring AI_PROVIDER explicitly.
-       It is never hard-coded and never logged.
-    2. Only what the AI needs is sent: risk score/level, the top risk factors, a short readable
-       lifestyle profile, and any extracted laboratory findings/alerts. No names, IDs, dates or
-       free text.
+    1. External AI calls are disabled unless consent_given=True is explicitly supplied.
+       The API key is read from the ANTHROPIC_API_KEY environment variable (or a local `.env`
+       file that is git-ignored). It is never hard-coded and never logged.
+    2. Only what the AI needs is sent: risk score/level, the top risk factors and a short, readable
+       lifestyle profile. No names, IDs, dates or free text.
     3. The AI must answer in a fixed JSON shape. The reply is validated, and if the key is missing,
        the API fails, or the reply is malformed, the function returns rule-based advice instead
        (`advice["source"] == "fallback"`), so the app never breaks.
     4. The disclaimer and the clinical recommendation always come from our own code, not the AI.
 
-Adding another provider means extending `get_provider_and_key()` and `_call_llm()`.
+To use another provider (OpenAI, Gemini...) only `_call_llm()` needs to change.
 """
 from __future__ import annotations
 
@@ -138,12 +141,8 @@ def build_payload(prediction: Mapping, patient_data: Mapping | None) -> dict:
             payload["laboratory_findings"] = formatted_labs
 
     clinical = prediction.get("clinical_assessment") or prediction.get("glycemic_alert")
-    if clinical and isinstance(clinical, Mapping):
-        if clinical.get("flagged"):
-            payload["clinical_assessment"] = clinical.get("summary", clinical.get("status"))
-        if clinical.get("needs_recheck") or clinical.get("warnings"):
-            payload["laboratory_warnings"] = list(clinical.get("warnings", []))
-    payload["needs_recheck"] = bool(prediction.get("needs_recheck"))
+    if clinical and isinstance(clinical, Mapping) and clinical.get("flagged"):
+        payload["clinical_assessment"] = clinical.get("summary", clinical.get("status"))
 
     if patient_data and isinstance(patient_data, Mapping):
         payload["patient_profile"] = {
@@ -160,7 +159,6 @@ You receive the output of a machine-learning risk model (not a diagnosis), optio
 Rules:
 - Never diagnose, never say the person "has" or "does not have" diabetes. Talk about "estimated risk" and "laboratory findings".
 - If laboratory_findings (e.g., HbA1c, Blood Glucose) or a clinical_assessment indicate values above standard reference thresholds, explain that these values exceed standard limits and require clinical confirmation by a doctor. Never state that the patient has diabetes.
-- If needs_recheck is true, say that one or more extracted values look implausible (possible scanning error) and must be verified against the original report; do not base advice on those values.
 - Explain the top risk factors in plain language and say which ones the person can influence.
 - Give practical, realistic lifestyle tips (diet, activity, weight, sleep, blood-pressure and cholesterol follow-up, quitting smoking) that match the profile. Do not invent facts about the person.
 - No medication names, supplements or doses. No fear-mongering and no false reassurance.
@@ -324,6 +322,7 @@ def _call_llm(system: str, user: str, api_key: str, model: str, client=None, pro
         messages=[{"role": "user", "content": user}],
     )
     return "".join(block.text for block in response.content if getattr(block, "type", "") == "text")
+    return "".join(block.text for block in response.content if getattr(block, "type", "") == "text")
 
 
 # ------------------------------------------------------------------------------- parsing
@@ -419,7 +418,7 @@ _GENERIC_TIPS = (
 def fallback_advice(prediction: Mapping, patient_data: Mapping | None, language: str = "en") -> dict:
     """Rule-based advice used when the AI is unavailable. Same shape as the AI advice."""
     i = 1 if language == "ar" else 0
-    level = prediction.get("final_level") or prediction.get("risk_level") or "Low"
+    level = prediction.get("final_level") or prediction.get("risk_level", "Low")
     values = {f["feature"]: f["value"] for f in prediction.get("top_risk_factors", [])}
     if patient_data and isinstance(patient_data, Mapping):
         values.update({k: patient_data[k] for k in _TIPS if k in patient_data})
@@ -454,11 +453,6 @@ def fallback_advice(prediction: Mapping, patient_data: Mapping | None, language:
     # Combine lab factors first, then model factors up to 3 total
     all_factors = (lab_factors + model_factors)[:3]
     next_steps = list(urgent_next_steps) + [s for s in _NEXT_STEPS[level][i] if s not in urgent_next_steps]
-    if prediction.get("needs_recheck"):
-        recheck = ("تحقق من القيم غير المنطقية في التقرير المرفوع قبل الاعتماد على النتيجة." if i
-                   else "Verify the implausible values in the uploaded report before relying on this result.")
-        if recheck not in next_steps:
-            next_steps.insert(0, recheck)
 
     survey_risk = prediction.get("survey_risk")
     pct = prediction.get("risk_percent") or (
@@ -492,12 +486,8 @@ def fallback_advice(prediction: Mapping, patient_data: Mapping | None, language:
 # ----------------------------------------------------------------------------- public API
 def generate_advice(prediction: Mapping, patient_data: Mapping | None = None, language: str = "en",
                     model: str | None = None, client=None, api_key: str | None = None,
-                    provider: str | None = None, llm_consent: bool = False) -> dict:
-    """Generate health advice for one predict_risk() result. Never raises for AI/network problems.
-
-    Health data is only sent to an external LLM when ``llm_consent=True``; otherwise
-    the local rule-based fallback is used.
-    """
+                    provider: str | None = None, consent_given: bool = False) -> dict:
+    """Generate advice, requiring explicit consent before sending health data to an external AI."""
     if language not in LANGUAGES:
         raise ValueError(f"language must be one of {sorted(LANGUAGES)}")
     level = prediction.get("final_level") or prediction.get("risk_level")
@@ -506,38 +496,39 @@ def generate_advice(prediction: Mapping, patient_data: Mapping | None = None, la
     if "flagged_for_screening" not in prediction and "flagged" not in prediction:
         raise ValueError("prediction is missing 'flagged_for_screening' (pass the output of predict_risk)")
 
-    detected_provider, detected_key, missing_reason = get_provider_and_key()
-    active_provider = provider or detected_provider
-    active_key = api_key or (client and "provided-by-client") or detected_key
-
     source, reason, advice = "ai", None, None
-    if not llm_consent:
-        source, reason = "fallback", "LLM consent not granted; using local rule-based fallback."
-    elif not active_key and client is None:
-        source, reason = "fallback", (missing_reason or f"{API_KEY_ENV} is not set")
+    if consent_given is not True:
+        source = "fallback"
+        reason = "Explicit consent is required before sharing health information with an external advisor."
     else:
-        chosen_model = model or os.environ.get("AI_MODEL")
-        if not chosen_model:
-            if active_provider == "gemini":
-                chosen_model = "gemini-2.0-flash"
-            elif active_provider == "openai":
-                chosen_model = "gpt-4o-mini"
-            else:
-                chosen_model = DEFAULT_MODEL
-        try:
-            payload = build_payload(prediction, patient_data)
-            raw = _call_llm(SYSTEM_PROMPT, _user_prompt(payload, language), active_key, chosen_model, client, provider=active_provider)
-            advice = parse_advice(raw)
-            model = chosen_model
-        except Exception as exc:   # network, auth, rate limit, bad JSON... the app must keep working
-            source, reason = "fallback", f"{type(exc).__name__}: {str(exc).replace(str(active_key), '***')[:120]}"
-            log.warning("AI advice failed, using fallback (%s)", type(exc).__name__)
+        detected_provider, detected_key, missing_reason = get_provider_and_key()
+        active_provider = provider or detected_provider
+        active_key = api_key or (client and "provided-by-client") or detected_key
+        if not active_key and client is None:
+            source, reason = "fallback", (missing_reason or f"{API_KEY_ENV} is not set")
+        else:
+            chosen_model = model or os.environ.get("AI_MODEL")
+            if not chosen_model:
+                if active_provider == "gemini":
+                    chosen_model = "gemini-2.0-flash"
+                elif active_provider == "openai":
+                    chosen_model = "gpt-4o-mini"
+                else:
+                    chosen_model = DEFAULT_MODEL
+            try:
+                payload = build_payload(prediction, patient_data)
+                raw = _call_llm(SYSTEM_PROMPT, _user_prompt(payload, language), active_key, chosen_model, client, provider=active_provider)
+                advice = parse_advice(raw)
+                model = chosen_model
+            except Exception as exc:   # network, auth, rate limit, bad JSON... the app must keep working
+                source, reason = "fallback", f"{type(exc).__name__}: {str(exc).replace(str(active_key), '***')[:120]}"
+                log.warning("AI advice failed, using fallback (%s)", type(exc).__name__)
 
     if advice is None:
         advice = fallback_advice(prediction, patient_data, language)
     return {
         "source": source,
-        "provider": active_provider if source == "ai" else None,
+        "provider": active_provider if consent_given is True and source == "ai" else None,
         "model": model if source == "ai" else None,
         "language": language,
         **advice,

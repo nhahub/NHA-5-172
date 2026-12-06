@@ -30,7 +30,6 @@ from production.common import (
     apply_calibrator,
     apply_lab_missingness,
     calibration_metrics,
-    dataset_summary,
     fit_calibrator,
     get_splits,
     labs_only_frame,
@@ -65,9 +64,7 @@ def main():
 
     p_test = apply_calibrator(method, calibrator, model.predict_proba(X_test)[:, 1])
     p_labs = apply_calibrator(method, calibrator, model.predict_proba(labs_only_frame(X_test))[:, 1])
-    data_info = dataset_summary()
     metrics = {
-        "dataset_info": data_info,
         "calibration": calibration_metrics(y_test, p_test),
         "clinical_threshold": threshold_report(y_test, p_test, threshold),
         "labs_only": {  # worst-case stress: survey fields masked, same threshold
@@ -90,10 +87,14 @@ def main():
         "input_ranges": {c: (float(raw_X[c].min()), float(raw_X[c].max())) for c in raw_X.columns},
         "lgbm_params": LGBM_PARAMS,
         "missing_robust": True,
+        "dataset_integrity": {
+            "exact_source_duplicates_removed": True,
+            "identical_feature_profiles_grouped_across_splits": True,
+            "prediabetes_is_not_a_positive_target": True,
+        },
         "lab_mappable": LAB_MAPPABLE,
         "survey_only": SURVEY_ONLY,
         "mask_rates": {"survey": MASK_SURVEY_RATE, "mappable": MASK_MAPPABLE_RATE},
-        "dataset_info": data_info,
         "test_metrics": metrics,
         "versions": {
             "python": sys.version.split()[0],

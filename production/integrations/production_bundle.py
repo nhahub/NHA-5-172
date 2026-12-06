@@ -8,9 +8,9 @@ and it expects CDC feature names, not raw lab values.
 `ProductionRiskModel` wraps the bundle and:
   * accepts the OCR feature frame (e.g. Glucose, HbA1c, Total Cholesterol),
   * routes it through the same `lab_adapter.labs_to_cdc()` normalization used
-    everywhere else (AHA cutoffs, unit conversion, age bands, ...),
+    everywhere else (unit conversion, age bands, ...),
   * calls the calibrated `predict_risk()` and exposes the result as
-    Low / Elevated / High with a probability distribution for the UI.
+    Low / Elevated / High without manufacturing class probabilities.
 
 It also carries a marker (`__depi_bundle__`) so `lab_ocr` can recognise the bundle
 and use the NaN-tolerant path instead of requiring every feature to be present.
@@ -85,45 +85,16 @@ def run_bundle(bundle: dict, frame: pd.DataFrame, feature_order: list[str],
 
     clinical = adapted.get("clinical_assessment") or adapted.get("glycemic_alert")
     signals = adapted["lab_signals"]
-    needs_recheck = bool(clinical and clinical.get("needs_recheck"))
-
-    # Nothing usable was extracted (unknown names or values rejected as implausible).
-    if not adapted["filled"] and not signals:
-        return {
-            "status": "insufficient_data",
-            "prediction": None,
-            "final_level": None,
-            "risk_level": None,
-            "probabilities": None,
-            "used_features": {},
-            "lab_signals": signals,
-            "clinical_assessment": clinical,
-            "glycemic_alert": clinical,
-            "survey_risk": None,
-            "missing_features": missing,
-            "warnings": warnings,
-            "risk_score": None,
-            "risk_percent": None,
-            "flagged_for_screening": False,
-            "needs_recheck": needs_recheck or bool(warnings),
-            "recommendation": (
-                "تعذّر استخدام القيم المستخرجة؛ يُرجى التحقق من التقرير المرفوع."
-                if language == "ar"
-                else "No usable lab values could be extracted; please verify the uploaded report."
-            ),
-            "top_risk_factors": [],
-            "provenance": adapted["provenance"],
-            "allow_unreviewed": allow_unreviewed,
-        }
 
     # Lab-only path (no CDC survey features present)
     if not adapted["filled"] and signals:
-        final_level = clinical.get("clinical_level") if clinical else None
-        flagged = bool(clinical.get("flagged")) if clinical else False
+        status = "needs_recheck" if (clinical and clinical.get("status") == "needs_recheck") else "ok"
+        final_level = clinical.get("clinical_level") if (clinical and status == "needs_recheck") else (clinical.get("clinical_level", "Low") if clinical else "Low")
+        flagged = clinical.get("flagged", False) if clinical else False
         rec = (clinical["recommendation_ar"] if language == "ar" else clinical["recommendation"]) if clinical else ""
         sum_text = (clinical["summary_ar"] if language == "ar" else clinical["summary"]) if clinical else ""
         return {
-            "status": "ok" if final_level else "insufficient_data",
+            "status": status,
             "prediction": final_level,
             "final_level": final_level,
             "risk_level": final_level,
@@ -138,7 +109,6 @@ def run_bundle(bundle: dict, frame: pd.DataFrame, feature_order: list[str],
             "risk_score": None,
             "risk_percent": None,
             "flagged_for_screening": flagged,
-            "needs_recheck": needs_recheck,
             "recommendation": f"{sum_text} {rec}".strip(),
             "top_risk_factors": [],
             "provenance": adapted["provenance"],
@@ -147,36 +117,7 @@ def run_bundle(bundle: dict, frame: pd.DataFrame, feature_order: list[str],
 
     from production.predict import predict_risk
 
-    try:
-        survey_result = predict_risk(partial)
-    except ValueError as exc:
-        warnings.append(f"Model input rejected: {exc}")
-        return {
-            "status": "insufficient_data",
-            "prediction": None,
-            "final_level": None,
-            "risk_level": None,
-            "probabilities": None,
-            "used_features": adapted["filled"],
-            "lab_signals": signals,
-            "clinical_assessment": clinical,
-            "glycemic_alert": clinical,
-            "survey_risk": None,
-            "missing_features": missing,
-            "warnings": warnings,
-            "risk_score": None,
-            "risk_percent": None,
-            "flagged_for_screening": False,
-            "needs_recheck": True,
-            "recommendation": (
-                "تعذّر على نموذج الفحص تقييم القيم المستخرجة؛ يُرجى التحقق من التقرير المرفوع."
-                if language == "ar"
-                else "The screening model could not score the extracted values; please verify the uploaded report."
-            ),
-            "top_risk_factors": [],
-            "provenance": adapted["provenance"],
-            "allow_unreviewed": allow_unreviewed,
-        }
+    survey_result = predict_risk(partial)
     survey_risk = {
         "risk_score": survey_result["risk_score"],
         "risk_percent": survey_result["risk_percent"],
@@ -195,14 +136,6 @@ def run_bundle(bundle: dict, frame: pd.DataFrame, feature_order: list[str],
         recommendation = f"{sum_text} {rec} (Survey model risk: {survey_result['risk_percent']})"
         top_risk_score = None
         top_risk_percent = None
-    elif needs_recheck:
-        # Valid survey score + an implausible lab value: keep the score, carry the recheck request.
-        final_level = model_level
-        flagged = survey_result["flagged_for_screening"]
-        recheck = clinical["recommendation_ar"] if language == "ar" else clinical["recommendation"]
-        recommendation = f"{survey_result['recommendation']} {recheck}"
-        top_risk_score = survey_result["risk_score"]
-        top_risk_percent = survey_result["risk_percent"]
     else:
         final_level = model_level
         flagged = survey_result["flagged_for_screening"]
@@ -226,7 +159,6 @@ def run_bundle(bundle: dict, frame: pd.DataFrame, feature_order: list[str],
         "risk_score": top_risk_score,
         "risk_percent": top_risk_percent,
         "flagged_for_screening": flagged,
-        "needs_recheck": needs_recheck,
         "recommendation": recommendation,
         "top_risk_factors": survey_result["top_risk_factors"],
         "provenance": adapted["provenance"],
@@ -262,14 +194,6 @@ class ProductionRiskModel:
         order = list(frame.columns)
         self.predict_risk(frame, order)
         return [self._last.get("prediction")]
-
-    def predict_proba(self, frame: pd.DataFrame):
-        order = list(frame.columns)
-        if not self._last:
-            self.predict_risk(frame, order)
-        dist = self._last.get("probabilities") or {}
-        return [[dist.get(c, 0.0) for c in self.classes_]]
-
 
 def load_production_model(path) -> ProductionRiskModel:
     """Load a production bundle and wrap it for the OCR predictor."""
