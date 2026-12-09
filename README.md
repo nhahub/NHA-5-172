@@ -1,3 +1,6 @@
+vercel link : https://pro-cura.vercel.app/dashboard
+
+
 # Diabetes Risk Screening
 
 LightGBM screening aid trained on the CDC BRFSS diabetes survey (UCI id 891,
